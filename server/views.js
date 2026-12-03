@@ -106,7 +106,8 @@ export function studentView(comp, user) {
       if (st.state === 'locked') return { id: t.id, cells: t.cells, focus: t.focus, points: t.points, bonus: t.bonus, state: 'locked', instruction: null, markingPoints: [], best: 0, latest: null, attempts: 0 };
       return {
         ...t,
-        state: st.reopen ? 'reopened' : st.state,
+        // 練習在獨立的練習工作表進行，正式作答狀態不變；補做（計分）才在正式工作表重開
+        state: st.reopen?.mode === 'makeup' && !st.completed ? 'reopened' : st.state, // 已全對的隊伍不需要補做
         reopen: st.reopen,
         cancelled: cancelled.includes(t.id),
         best: ls.best[t.id] ?? 0,

@@ -81,7 +81,7 @@ test('隨機 Driver 及隊伍對話：角色顯示、唯讀、對話填入公式
     const D = aIsDriver ? A : B;
     const N = aIsDriver ? B : A;
     assert.match(await N.textContent('#driverbar'), /Driver：(Amy|Ben)/);
-    assert.match(await D.textContent('#driverbar'), /你是 T1 的 Driver/);
+    assert.match(await D.textContent('#driverbar'), /你是 L1-T1 的 Driver/);
     // 非 Driver：工作表唯讀、提交按鈕停用
     await N.waitForSelector('.se-table td[data-a="B2"]');
     await N.click('.se-table td[data-a="B2"]');
@@ -112,12 +112,12 @@ test('隨機 Driver 及隊伍對話：角色顯示、唯讀、對話填入公式
     await D.click('button:has-text("向下填充")');
     await D.waitForFunction(() => window.__tyEditor.pending.size === 0 && !window.__tyEditor.sending);
     await D.click('button:has-text("檢查／提交")');
-    await N.waitForFunction(() => /你是 T2 的 Driver/.test(document.getElementById('driverbar').textContent), null, { timeout: 15000 });
-    await D.waitForFunction(() => /Driver：.*正在作答 T2/.test(document.getElementById('driverbar').textContent));
+    await N.waitForFunction(() => /你是 L1-T2 的 Driver/.test(document.getElementById('driverbar').textContent), null, { timeout: 15000 });
+    await D.waitForFunction(() => /Driver：.*正在作答 L1-T2/.test(document.getElementById('driverbar').textContent));
     // 重新整理：Driver 及對話保留
     await D.reload();
     await D.waitForSelector('#driverbar:not([hidden])');
-    assert.match(await D.textContent('#driverbar'), /正在作答 T2/);
+    assert.match(await D.textContent('#driverbar'), /正在作答 L1-T2/);
     // 對話按題目分類：「本題」（T2）未有訊息；「全部」可看到 T1 的建議
     await D.waitForSelector('.chat-empty');
     await D.selectOption('.chat-filter', 'all');
@@ -128,7 +128,7 @@ test('隨機 Driver 及隊伍對話：角色顯示、唯讀、對話填入公式
     await T.waitForSelector('td.mono:has-text("L1-T2")');
     await T.waitForSelector('.tchat-msg:has-text("試試")');
     await T.locator('tr', { hasText: 'L1-T2' }).locator('button:has-text("重新抽選")').click();
-    await D.waitForFunction(() => /你是 T2 的 Driver/.test(document.getElementById('driverbar').textContent), null, { timeout: 15000 });
+    await D.waitForFunction(() => /你是 L1-T2 的 Driver/.test(document.getElementById('driverbar').textContent), null, { timeout: 15000 });
     await T.screenshot({ path: path.join(SHOTS, 'teacher-drivers.png'), fullPage: true });
     // 老師刪除訊息
     await T.locator('.tchat-msg', { hasText: '試試' }).locator('button:has-text("刪除")').click();

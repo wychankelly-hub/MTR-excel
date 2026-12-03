@@ -44,19 +44,35 @@ function bestMap(comp) {
 }
 
 /**
- * 某隊「目前題目」：按題目次序，第一題開放作答（或老師開放補做）而未全對的題目。
+ * 某隊「目前題目」：按題目次序，第一題開放作答而未全對的題目。
  * 一次只有一題有 Driver；完成後下一題開始時才選下一位 Driver。
+ * 老師開放的補做題目不會取代進行中關卡的題目（否則全隊要先做完補做才可以作答正在計時的關卡）；
+ * 補做另有自己的 Driver（見 makeupTasksFor）。只有沒有其他開放題目時，補做才成為「目前題目」。
  */
 export function currentTaskFor(comp, team, best = bestMap(comp)) {
   const ep = episodeOf(comp);
   const cancelled = new Set((comp.cancelledTasks || []).map((c) => c.taskId));
-  const reopens = openReopens(comp, team.id).filter((r) => r.mode === 'makeup');
   for (const t of ep.tasks) {
     if (cancelled.has(t.id)) continue;
     if ((best.get(`${team.id}\u0001${t.id}`) || 0) >= t.points) continue;
-    if (taskPhase(comp, t) === 'active' || reopens.some((r) => r.taskId === t.id)) return t;
+    if (taskPhase(comp, t) === 'active') return t;
   }
-  return null;
+  return makeupTasksFor(comp, team, best)[0] || null;
+}
+
+/** 老師為本隊開放、尚未全對的補做題目（計分；在正式工作表作答） */
+export function makeupTasksFor(comp, team, best = bestMap(comp)) {
+  const ep = episodeOf(comp);
+  const cancelled = new Set((comp.cancelledTasks || []).map((c) => c.taskId));
+  const ids = new Set(openReopens(comp, team.id).filter((r) => r.mode === 'makeup').map((r) => r.taskId));
+  return ep.tasks.filter((t) => ids.has(t.id) && !cancelled.has(t.id) && (best.get(`${team.id}\u0001${t.id}`) || 0) < t.points);
+}
+
+/** 本隊現在可以作答的題目：目前題目＋補做題目（各有自己的 Driver） */
+export function driverTaskIds(comp, team, best = bestMap(comp)) {
+  const d = comp.drivers?.[team.id];
+  const cur = d ? d.current : currentTaskFor(comp, team, best)?.id ?? null;
+  return new Set([cur, ...makeupTasksFor(comp, team, best).map((t) => t.id)].filter(Boolean));
 }
 
 /** 由輪換表選出下一位 Driver（不改變已指派的題目） */
@@ -109,12 +125,16 @@ export function syncDrivers(comp) {
     const curId = cur?.id || null;
     if (d.current !== curId) { d.current = curId; changed = true; }
     if (!cur) continue;
-    const a = d.tasks[cur.id];
-    if (a && team.memberIds.includes(a.userId)) continue;
-    const p = pickNext(comp, team, d);
-    if (!p) continue;
-    record(comp, team, d, cur.id, p.userId, p.solo ? 'solo' : 'auto', a ? '原 Driver 已離開隊伍' : '');
-    changed = true;
+    // 目前題目先選 Driver；補做題目盡量由另一名隊員負責，讓兩題可以同時進行
+    for (const t of [cur, ...makeupTasksFor(comp, team, best).filter((x) => x.id !== cur.id)]) {
+      const a = d.tasks[t.id];
+      if (a && team.memberIds.includes(a.userId)) continue;
+      const busy = t.id === cur.id ? null : d.tasks[cur.id]?.userId || null;
+      const p = pickNext(comp, team, d, { exclude: busy });
+      if (!p) continue;
+      record(comp, team, d, t.id, p.userId, p.solo ? 'solo' : 'auto', a ? '原 Driver 已離開隊伍' : t.id === cur.id ? '' : '補做');
+      changed = true;
+    }
   }
   return changed;
 }
@@ -132,7 +152,7 @@ export function driverBlock(comp, team, user, taskId) {
   if (!driverMode(comp) || !user) return null;
   const d = comp.drivers?.[team.id];
   const cur = d?.current ?? currentTaskFor(comp, team)?.id ?? null;
-  if (taskId !== cur) {
+  if (!driverTaskIds(comp, team).has(taskId)) {
     return { code: 'NOT_CURRENT_TASK', message: cur ? `Random Driver 模式：請先完成目前的題目 ${cur}。` : 'Random Driver 模式：現在沒有開放的題目。' };
   }
   const driver = d?.tasks?.[taskId]?.userId || null;
@@ -185,6 +205,11 @@ export function studentDriverView(comp, team, user) {
     taskId: cur,
     driver: driver ? { id: driver, name: nameOf(comp, driver), isMe: driver === user.id, online: p.online || !p.seen, offlineSince: p.online ? null : p.offlineSince } : null,
     tasks: Object.fromEntries(Object.entries(d?.tasks || {}).map(([tid, a]) => [tid, { name: nameOf(comp, a.userId), isMe: a.userId === user.id }])),
+    // 補做題目（與目前題目同時進行，各有自己的 Driver）
+    makeup: makeupTasksFor(comp, team).filter((t) => t.id !== cur).map((t) => {
+      const uid = d?.tasks?.[t.id]?.userId || null;
+      return { taskId: t.id, level: t.level, driver: uid ? { id: uid, name: nameOf(comp, uid), isMe: uid === user.id } : null };
+    }),
     myTurns: Object.values(d?.tasks || {}).filter((a) => a.userId === user.id).length,
   };
 }
@@ -202,6 +227,7 @@ export function teacherDriverView(comp) {
     for (const a of Object.values(d?.tasks || {})) if (a.userId in counts) counts[a.userId] += 1;
     teams[team.id] = {
       current: cur,
+      makeup: makeupTasksFor(comp, team).filter((t) => t.id !== cur).map((t) => t.id),
       driver: driver ? { id: driver, name: nameOf(comp, driver), online: p.online, seen: p.seen, offlineSince: p.offlineSince } : null,
       tasks: Object.fromEntries(Object.entries(d?.tasks || {}).map(([tid, a]) => [tid, { id: a.userId, name: nameOf(comp, a.userId), by: a.by, at: a.at }])),
       members: team.memberIds.map((id) => ({ id, name: nameOf(comp, id), turns: counts[id], online: presenceOf(comp.id, id).online })),

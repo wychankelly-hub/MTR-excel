@@ -142,12 +142,13 @@ export function editRulesFor(comp, team, level, layer = MAIN, user = null) {
     // Random Driver：正式作答只有目前題目的 Driver 可以修改（練習副本不受限制）；user 為 null 時是伺服器或老師唯讀檢視
     let driverBlocked = false;
     if (open && !layerReopen && drivers && user) {
-      if (t.id !== drivers.current || driverOf(comp, team, t.id) !== user.id) { open = false; driverBlocked = true; }
+      const turn = t.id === drivers.current || (st.reopen?.mode === 'makeup' && !st.completed); // 目前題目或補做題目
+      if (!turn || driverOf(comp, team, t.id) !== user.id) { open = false; driverBlocked = true; }
     }
     const owned = [...t.cells.flatMap(expandRange), ...(t.meta || [])];
     if (open) for (const a of owned) editable.add(a);
     if (driverBlocked) for (const a of owned) notDriver.add(a);
-    tasks.push({ id: t.id, cells: t.cells, meta: t.meta || [], bonus: !!t.bonus, state: layerReopen ? (layerReopen.taskId === t.id ? (layerReopen.closedAt ? 'closed' : 'practice') : 'locked') : st.reopen ? 'reopened' : st.state, editable: open });
+    tasks.push({ id: t.id, cells: t.cells, meta: t.meta || [], bonus: !!t.bonus, state: layerReopen ? (layerReopen.taskId === t.id ? (layerReopen.closedAt ? 'closed' : 'practice') : 'locked') : st.reopen?.mode === 'makeup' && !st.completed ? 'reopened' : st.state, editable: open });
   }
   return {
     editable,

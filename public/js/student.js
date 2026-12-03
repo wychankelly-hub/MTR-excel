@@ -177,7 +177,7 @@ function render() {
       chat = new TeamChat($('chatdock'), {
         me: me.id,
         taskContext: () => (viewLevel && activeTask[viewLevel]) || state.driver?.taskId || null,
-        canInsert: () => !state.driver?.enabled || !!state.driver?.driver?.isMe,
+        canInsert: () => !state.driver?.enabled || !!state.driver?.driver?.isMe || (state.driver.makeup || []).some((m) => m.driver?.isMe),
         insert: (f) => { if (!editor) return; editor.beginEdit(f); },
       });
       chat.load();
@@ -200,7 +200,12 @@ function followDriverTask() {
   if (lv) { activeTask[lv.level] = d.taskId; if (lv.phase === 'active') viewLevel = lv.level; }
 }
 
-const isDriverFor = (taskId) => !state.driver?.enabled || (state.driver.taskId === taskId && !!state.driver.driver?.isMe);
+const makeupOf = (taskId) => (state.driver?.makeup || []).find((m) => m.taskId === taskId) || null;
+/** Random Driver：這一題現在是否輪到本隊作答（目前題目或老師開放的補做題目） */
+const isTurnFor = (taskId) => !state.driver?.enabled || state.driver.taskId === taskId || !!makeupOf(taskId);
+/** 這一題的 Driver（目前題目或補做題目） */
+const turnDriverOf = (taskId) => (state.driver?.taskId === taskId ? state.driver.driver : makeupOf(taskId)?.driver) || null;
+const isDriverFor = (taskId) => !state.driver?.enabled || !!turnDriverOf(taskId)?.isMe;
 
 function renderDriverBar() {
   const bar = $('driverbar');
@@ -208,7 +213,7 @@ function renderDriverBar() {
   const d = state.driver;
   bar.hidden = !d?.enabled;
   if (!d?.enabled) return;
-  const short = (id) => id?.split('-').at(-1);
+  const short = (id) => (id || '').replace(/^E\d+-/, ''); // 顯示關卡及題號（例如 L2-T1），避免與補做題目混淆
   if (!d.taskId || !d.driver) {
     clear(bar, h('span', '🚆 隨機 Driver：現在沒有開放的題目。'));
     bar.className = 'driverbar';
@@ -221,6 +226,24 @@ function renderDriverBar() {
     : [h('strong', `👀 Driver：${d.driver.name}`), h('span', `正在作答 ${short(d.taskId)}。你的工作表是唯讀的（可選取及複製）；在隊伍對話幫忙分析及提出公式。`),
       off ? h('span.pill.warn', `${d.driver.name} 暫時離線，請等候或通知老師`) : null],
     h('small.muted.right', `你已擔任 Driver ${d.myTurns} 題`));
+  // 補做（計分）：與目前題目同時進行，各有自己的 Driver
+  for (const m of d.makeup || []) {
+    bar.append(h('div.driver-makeup', { style: { flexBasis: '100%', marginTop: '4px' } },
+      h('span.pill.info', `↺ 補做 ${short(m.taskId)}`),
+      m.driver?.isMe ? h('strong', ' 你是補做的 Driver：') : h('span', ` Driver：${m.driver?.name || '未指派'}。`),
+      m.driver?.isMe ? h('span', '在第 ' + m.level + ' 關的工作表作答及提交（計分）。') : null,
+      h('button.small', { type: 'button', onclick: () => gotoMakeup(m) }, `前往 ${short(m.taskId)}`)));
+  }
+}
+
+function gotoMakeup(m) {
+  const lv = (state.levelDetails || []).find((l) => l.level === m.level);
+  if (!lv) return;
+  viewLevel = lv.level;
+  activeTask[lv.level] = m.taskId;
+  renderPanel();
+  const t = lv.tasks.find((x) => x.id === m.taskId);
+  if (t) gotoTask(lv, t);
 }
 
 function renderRoute() {
@@ -275,16 +298,18 @@ function renderSheetBox() {
       onOpen: (cur) => { const next = cur.layer !== 'main' ? cur.layer : null; if (next !== viewPractice) { viewPractice = next; renderPanel(); } },
       lockedReason: (a, t) => {
         const d = state.driver;
-        if (!d?.enabled || !t || editor?.cur?.layer !== 'main' || !['active'].includes(t.state)) return null;
-        if (d.taskId !== t.id) return `隨機 Driver：現在作答的是 ${d.taskId || '—'}，${t.id} 稍後才開始。`;
-        if (!d.driver?.isMe) return `只有本題的 Driver（${d.driver?.name || '—'}）可以輸入。你可以在隊伍對話提出公式建議。`;
+        if (!d?.enabled || !t || editor?.cur?.layer !== 'main' || !['active', 'reopened'].includes(t.state)) return null;
+        if (!isTurnFor(t.id)) return `隨機 Driver：現在作答的是 ${d.taskId || '—'}，${t.id} 稍後才開始。`;
+        const drv = turnDriverOf(t.id);
+        if (!drv?.isMe) return `只有本題的 Driver（${drv?.name || '—'}）可以輸入。你可以在隊伍對話提出公式建議。`;
         return null;
       },
       lockNote: (t) => {
         const d = state.driver;
         if (!d?.enabled || editor?.cur?.layer !== 'main') return null;
-        if (d.taskId !== t.id) return '稍後開始（隨機 Driver）';
-        return d.driver?.isMe ? null : `只限 Driver（${d.driver?.name || '—'}）`;
+        if (!isTurnFor(t.id)) return '稍後開始（隨機 Driver）';
+        const drv = turnDriverOf(t.id);
+        return drv?.isMe ? null : `只限 Driver（${drv?.name || '—'}）`;
       },
       onSaveState: (st) => { const el = $('savestate'); if (el) { el.textContent = st === 'saved' ? '' : st === 'saving' ? '儲存中…' : '⚠ 未儲存'; } },
     });
@@ -418,8 +443,8 @@ function renderPanelInner() {
       h('div.task-tabs', tasks.map((t) => h(`button.task-tab${t.id === task.id ? '.on' : ''}${t.best === t.points ? '.done' : ''}${t.latest && t.latest.status === 'REJECTED' ? '.bad' : ''}`, {
         type: 'button', onclick: () => { activeTask[lv.level] = t.id; renderPanel(); gotoTask(lv, t); },
         title: state.driver?.tasks?.[t.id] ? `Driver：${state.driver.tasks[t.id].name}` : '',
-      }, t.state === 'locked' ? '🔒 ' : '', state.driver?.enabled && state.driver.taskId === t.id ? '🚆 ' : '', t.bonus ? '★ Bonus' : t.id.split('-').at(-1), t.best === t.points ? ' ✓' : ''))),
-      taskCard(lv, task, canSubmit && !blockedByCaptain),
+      }, t.state === 'locked' ? '🔒 ' : '', state.driver?.enabled && isTurnFor(t.id) ? '🚆 ' : '', t.bonus ? '★ Bonus' : t.id.split('-').at(-1), t.best === t.points ? ' ✓' : ''))),
+      taskCard(lv, task, canSubmit && !blockedByCaptain, !state.paused && !blockedByCaptain),
       blockedByCaptain ? h('p.notice.warn', '老師設定了只由隊長提交；你可以協助檢查及分析。') : null),
     story ? h('div.card', { style: { padding: '10px' } }, story) : null,
     lv.roles && !state.driver?.enabled ? h('div.row', Object.values(lv.roles).map((r) => h(`span.pill${r.isMe ? '.info' : ''}`, `${r.label.split('（')[0]}：${r.name}${r.isMe ? '（你）' : ''}`))) : null,
@@ -468,15 +493,17 @@ function gotoTask(lv, t) {
   if (editor.cur?.sheet !== lv.sheet || editor.cur?.layer !== 'main') editor.open(lv.sheet, 'main').then(go); else go();
 }
 
-const TASK_STATE = { active: ['info', '開放作答'], locked: ['', '🔒 未開放'], completed: ['ok', '✓ 已完成（已鎖定）'], closed: ['', '已截止'], reopened: ['warn', '老師已重開'] };
+const TASK_STATE = { active: ['info', '開放作答'], locked: ['', '🔒 未開放'], completed: ['ok', '✓ 已完成（已鎖定）'], closed: ['', '已截止'], reopened: ['warn', '↺ 補做（計分）'] };
 
-function taskCard(lv, t, canSubmit) {
+function taskCard(lv, t, canSubmit, makeupAllowed = false) {
   if (t.state === 'locked') {
     return h('div.task', { style: { marginTop: '10px' }, id: `task-${t.id}` },
       h('div.head', h('span.id', t.id), h('span.pill', '🔒 未開放')),
       h('p.notice.info', '老師稍後會開放這一題。開放前不能編輯或提交。'));
   }
-  canSubmit = canSubmit && (t.state === 'active' || t.state === 'completed');
+  // 補做（計分）：該關可能已結束，仍可提交（老師結束補做前）；其他題目只在關卡進行中提交
+  const makeup = t.state === 'reopened' && t.reopen?.mode === 'makeup';
+  canSubmit = makeup ? makeupAllowed : canSubmit && (t.state === 'active' || t.state === 'completed');
   const drv = state.driver;
   const driverName = drv?.enabled ? drv.tasks?.[t.id]?.name : null;
   const notDriver = drv?.enabled && !isDriverFor(t.id);
@@ -491,7 +518,7 @@ function taskCard(lv, t, canSubmit) {
     h('div.submit-row',
       h('button.primary.big', { type: 'button', disabled: !canSubmit || pending[t.id] || t.cancelled, onclick: () => submit(t.id) }, pending[t.id] ? '⏳ 提交中…' : done ? '✓ 已核實（可再提交）' : '🚆 檢查／提交'),
       editor ? h('button', { type: 'button', onclick: () => gotoTask(lv, t) }, `前往 ${t.cells.length ? t.cells.join('、') : t.focus}`) : null),
-    notDriver && t.state === 'active' ? h('p.notice.info', { style: { margin: '6px 0' } }, drv.taskId === t.id ? `只有 Driver（${drv.driver?.name || '—'}）可以輸入及提交這一題。你可以在隊伍對話提出想法或公式。` : `隨機 Driver：請先完成目前的題目 ${drv.taskId || ''}，這一題稍後由新的 Driver 作答。`) : null,
+    notDriver && (t.state === 'active' || makeup) ? h('p.notice.info', { style: { margin: '6px 0' } }, isTurnFor(t.id) ? `只有 Driver（${turnDriverOf(t.id)?.name || '—'}）可以輸入及提交這一題。你可以在隊伍對話提出想法或公式。` : `隨機 Driver：請先完成目前的題目 ${drv.taskId || ''}，這一題稍後由新的 Driver 作答。`) : null,
     h('small.muted', latest ? `上次提交：${new Date(latest.at).toLocaleTimeString('zh-HK', { hour12: false })}・已批改 ${t.attempts} 次` : '提交時系統會讀取你們工作表的公式及計算結果，並以隱藏測試數據檢查。'),
     h('ul.mp', t.markingPoints.map((m) => h(`li.${done ? 'pass' : mpState(m.id)}`, `${m.label}（${m.max} 分）`))),
     latest?.message ? h(`div.notice.${latest.status === 'VERIFIED' ? 'ok' : 'warn'}`, latest.message) : null,

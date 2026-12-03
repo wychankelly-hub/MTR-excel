@@ -27,7 +27,7 @@ const expand = (spec) => {
 };
 const isFormula = (v) => typeof v === 'string' && v.startsWith('=') && v.length > 1;
 const PEOPLE_COLORS = ['#E8590C', '#7048E8', '#0B7285', '#C2255C', '#2B8A3E', '#5C940D', '#1864AB'];
-const STATE_LABEL = { active: '開放作答', locked: '未開放', completed: '已完成（已鎖定）', closed: '已截止', reopened: '老師已重開', practice: '練習中' };
+const STATE_LABEL = { active: '開放作答', locked: '未開放', completed: '已完成（已鎖定）', closed: '已截止', reopened: '補做（計分）', practice: '練習中' };
 
 export function displayValue(v) {
   if (isError(v)) return v.code;

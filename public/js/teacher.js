@@ -520,18 +520,23 @@ function viewDrivers() {
       !D.enabled ? h('p.notice.info', '隨機 Driver 未開啟：所有隊員都可以輸入及提交。') : null,
       h('div.table-scroll', h('table',
         h('thead', h('tr', h('th', '隊伍'), h('th', '目前題目'), h('th', 'Driver'), h('th', '連線'), h('th', '參與次數（已擔任 Driver 的題數）'), h('th', '操作'))),
-        h('tbody', comp.teams.map((t) => {
+        h('tbody', comp.teams.flatMap((t) => {
           const td = D.teams[t.id] || {};
-          const pick = h('select', { 'aria-label': `${t.name} 指定 Driver` }, h('option', { value: '' }, '指定隊員…'), t.members.map((m) => h('option', { value: m.id }, m.name)));
-          return h('tr',
-            h('td', h('span.dot', { style: { background: t.color } }), ' ', t.name),
-            h('td.mono', td.current || '—'),
-            h('td', td.driver ? h('strong', td.driver.name) : h('span.muted', '—')),
-            h('td', offlineText(td.driver, D.graceMs)),
-            h('td', (td.members || []).map((m) => h(`span.pill${m.online ? '' : '.muted'}`, { style: { marginRight: '4px' }, title: m.online ? '在線' : '未連線' }, `${m.name} ${m.turns}`))),
-            h('td', D.enabled && td.current ? h('div.row', { style: { gap: '6px' } },
-              h('button.small', { type: 'button', onclick: () => { if (confirm(`為 ${t.name} 的 ${td.current} 重新抽選 Driver？已輸入的公式會保留。`)) reassign(t.id, td.current); } }, '🎲 重新抽選'),
-              pick, h('button.small', { type: 'button', onclick: () => { if (pick.value) reassign(t.id, td.current, pick.value); } }, '指派')) : null));
+          // 每隊目前題目＋老師開放的補做題目（補做有自己的 Driver，可以分別重新抽選）
+          const rows = [{ taskId: td.current, makeup: false }, ...(td.makeup || []).map((id) => ({ taskId: id, makeup: true }))];
+          return rows.map(({ taskId, makeup }, i) => {
+            const drv = !makeup ? td.driver : td.tasks?.[taskId] ? { name: td.tasks[taskId].name } : null;
+            const pick = h('select', { 'aria-label': `${t.name} ${taskId || ''} 指定 Driver` }, h('option', { value: '' }, '指定隊員…'), t.members.map((m) => h('option', { value: m.id }, m.name)));
+            return h(`tr${makeup ? '.makeup' : ''}`,
+              h('td', i === 0 ? [h('span.dot', { style: { background: t.color } }), ' ', t.name] : h('span.muted', '　└')),
+              h('td.mono', taskId ? [makeup ? h('span.pill.info', '↺ 補做') : null, ' ', taskId] : '—'),
+              h('td', drv ? h('strong', drv.name) : h('span.muted', '—')),
+              h('td', makeup ? '' : offlineText(td.driver, D.graceMs)),
+              h('td', i === 0 ? (td.members || []).map((m) => h(`span.pill${m.online ? '' : '.muted'}`, { style: { marginRight: '4px' }, title: m.online ? '在線' : '未連線' }, `${m.name} ${m.turns}`)) : ''),
+              h('td', D.enabled && taskId ? h('div.row', { style: { gap: '6px' } },
+                h('button.small', { type: 'button', onclick: () => { if (confirm(`為 ${t.name} 的 ${taskId} 重新抽選 Driver？已輸入的公式會保留。`)) reassign(t.id, taskId); } }, '🎲 重新抽選'),
+                pick, h('button.small', { type: 'button', onclick: () => { if (pick.value) reassign(t.id, taskId, pick.value); } }, '指派')) : null));
+          });
         }))))),
     h('div.grid2', { style: { marginTop: '14px' } },
       h('div.card',
