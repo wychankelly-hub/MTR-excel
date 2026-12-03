@@ -149,11 +149,13 @@ export class SheetEditor {
     await this.flushNow();
     let p;
     try { p = await this.opts.load(sheet, layer); } catch (e) { toast(e.message, 'error'); return; }
-    const switching = !this.cur || this.cur.sheet !== sheet || this.cur.layer !== layer;
+    const switching = !this.cur || this.cur.sheet !== sheet || this.cur.layer !== (layer || 'main');
+    // 重新載入同一工作表（例如重新連線後）：保留仍未儲存的輸入（暫停期間保留的、或尚未送出的），不可無聲丟失
+    const keep = switching ? [] : [...this.pending].filter(([, x]) => x.held || !x.sent);
     this.cur = { sheet, layer: layer || 'main' };
     this.payload = p;
     this.server = new Map(Object.entries(p.cells || {}).map(([a, c]) => [a, { i: c.i, v: c.v, by: c.by }]));
-    this.pending = new Map();
+    this.pending = new Map(keep);
     this.data = new Map(Object.entries(p.data || {}));
     this.answer = new Set((p.answer || []).flatMap(expand));
     this.applyRules(p);
@@ -973,7 +975,7 @@ export class SheetEditor {
 
   async sendNow() {
     if (this.sending) { this.resend = true; return; }
-    const batch = [...this.pending].filter(([, p]) => !p.sent);
+    const batch = [...this.pending].filter(([, p]) => !p.sent && !p.held);
     if (!batch.length) { if (!this.pending.size) this.setSave('saved'); return; }
     const sheet = this.cur.sheet; const layer = this.cur.layer;
     this.sending = true;
@@ -1020,14 +1022,30 @@ export class SheetEditor {
     }
     if (res.conflicts?.length) toast(`${[...names].join('、')} 剛修改了 ${res.conflicts.map((x) => x.a).slice(0, 4).join('、')}${res.conflicts.length > 4 ? ' 等' : ''}：你的修改沒有覆蓋對方，已更新為最新內容。`, 'error', 7000);
     if (res.rejected?.length) {
-      for (const x of res.rejected) { if (this.pending.get(x.a) === sentOf.get(x.a)) this.pending.delete(x.a); touched.push(x.a); }
-      toast(`${res.rejected.map((x) => x.a).slice(0, 4).join('、')} 現在不可修改（題目已鎖定或受保護）。`, 'error', 6000);
+      // 比賽暫停（例如伺服器剛重新啟動）：保留學生的輸入，老師按「繼續」後自動儲存（resumeHeld）
+      const held = res.rejected.filter((x) => x.code === 'PAUSED' && this.pending.get(x.a) === sentOf.get(x.a));
+      for (const x of held) { const p = this.pending.get(x.a); p.sent = false; p.held = true; }
+      const dropped = res.rejected.filter((x) => !held.includes(x));
+      for (const x of dropped) { if (this.pending.get(x.a) === sentOf.get(x.a)) this.pending.delete(x.a); touched.push(x.a); }
+      const cells = (list) => `${list.map((x) => x.a).slice(0, 4).join('、')}${list.length > 4 ? ' 等' : ''}`;
+      if (held.length) toast(`比賽暫停中：${cells(held)} 的輸入已保留（未儲存），老師按「繼續」後會自動儲存。`, 'info', 8000);
+      const byCode = (c) => dropped.filter((x) => x.code === c);
+      if (byCode('NOT_DRIVER').length) toast(`${cells(byCode('NOT_DRIVER'))}：只有本題的 Driver 可以輸入。你可以在隊伍對話提出建議。`, 'error', 6000);
+      const other = dropped.filter((x) => x.code !== 'NOT_DRIVER');
+      if (other.length) toast(`${cells(other)} 現在不可修改（${other.some((x) => x.code === 'PROTECTED') ? '題目數據受保護' : '題目未開放、已完成或已截止'}）。`, 'error', 6000);
       this.refreshRules();
     }
     for (const a of touched) if (!isMetaKey(a)) this.wb.setInput(this.cur.sheet, a, this.data.has(a) ? this.data.get(a) : this.inputOf(a));
     this.onCellsChanged(touched);
-    if (this.resend || [...this.pending.values()].some((p) => !p.sent)) { this.resend = false; this.sendNow(); return; }
-    this.setSave(this.pending.size ? 'saving' : 'saved');
+    if (this.resend || [...this.pending.values()].some((p) => !p.sent && !p.held)) { this.resend = false; this.sendNow(); return; }
+    this.setSave([...this.pending.values()].some((p) => p.held) ? 'offline' : this.pending.size ? 'saving' : 'saved');
+  }
+
+  /** 比賽繼續：重新送出暫停期間保留的輸入 */
+  resumeHeld() {
+    let any = false;
+    for (const p of this.pending.values()) if (p.held) { p.held = false; any = true; }
+    if (any) this.scheduleSend(50);
   }
 
   /** 由伺服器推送的隊友修改 */

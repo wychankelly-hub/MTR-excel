@@ -78,7 +78,9 @@ function renderSfxControls(st) {
 }
 
 function setState(s) {
+  const wasPaused = state?.paused;
   state = s;
+  if (wasPaused && !s.paused) editor?.resumeHeld(); // 暫停期間保留的輸入：繼續後自動儲存
   window.__tyState = s; // 方便測試及除錯（只有本隊資料）
   serverClock.sync(s.serverNow);
   if (viewPractice && !practiceOf(viewPractice)) { viewPractice = null; if (editor?.cur?.layer !== 'main') editor.tabsKey = null; }
@@ -543,11 +545,22 @@ async function submit(taskId) {
   // 網絡中斷或伺服器重新啟動（雲端平台回覆 502／503／504，約需 1 分鐘）：
   // 以同一 Idempotency Key 自動重試約 3 分鐘 —— 已收到的答案不會重複計分，未收到的會補交
   const waits = [1, 2, 3, 5, 5, 10, 10, 15, 15, 15, 15, 15, 15, 15, 15, 15];
+  let pausedWaits = 0;
   for (let attempt = 0; ; attempt++) {
     try {
       result = await api('POST', '/student/submit', { taskId, idempotencyKey: key });
       break;
     } catch (e) {
+      // 伺服器重新啟動後比賽自動暫停：等老師按「繼續」後自動提交（最多約 15 分鐘），學生不需要再按
+      if (e.code === 'PAUSED' && pausedWaits < 20) {
+        if (!pausedWaits) toast('比賽暫停中：老師按「繼續」後會自動提交你的答案。', 'info', 8000);
+        pausedWaits++;
+        attempt = -1;
+        // 等候即時推送的狀態變為「繼續」（不會不斷向伺服器提交）；最多約 20 分鐘
+        const until = Date.now() + 60000;
+        do { await new Promise((r) => setTimeout(r, 1000)); } while (state?.paused && Date.now() < until);
+        continue;
+      }
       const retryable = !e.status || [502, 503, 504].includes(e.status);
       if (retryable && attempt < waits.length) {
         if (attempt === 1) toast('伺服器重新連線中，正在自動重試提交…（答案不會遺失或重複計分）', 'info', 8000);
